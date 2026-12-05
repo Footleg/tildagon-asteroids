@@ -13,6 +13,7 @@ from machine import reset
 from time import sleep_ms, sleep_us, ticks_diff, ticks_us, sleep
 import asyncio
 from events.input import Buttons, BUTTON_TYPES
+import settings
 
 class Hardware_Wrapper:
     # Methods to wrap timing functions. Just return MicroPython utime methods
@@ -55,15 +56,17 @@ class Hardware_Wrapper:
     # Different apps ask for control inputs for different purposes, 
     # so we have duplicate mappings of the badge buttons here to suit
     # multiple apps.
-    KEY_UP = BUTTON_TYPES["CANCEL"]
-    KEY_DOWN = BUTTON_TYPES["CANCEL"]
-    KEY_LEFT = BUTTON_TYPES["LEFT"]
-    KEY_RIGHT = BUTTON_TYPES["RIGHT"]
+    KEY_UP = BUTTON_TYPES["UP"]
+    KEY_DOWN = BUTTON_TYPES["DOWN"]
+    KEY_LEFT = BUTTON_TYPES["CANCEL"]
+    KEY_RIGHT = BUTTON_TYPES["CANCEL"]
 
     KEY_START = BUTTON_TYPES["CONFIRM"]
-    KEY_FIRE = BUTTON_TYPES["DOWN"]
-    KEY_RUN = BUTTON_TYPES["UP"]
+    KEY_FIRE = BUTTON_TYPES["LEFT"]
+    KEY_RUN = BUTTON_TYPES["RIGHT"]
     KEY_SHIELD = BUTTON_TYPES["CONFIRM"]
+
+    SETTINGS_KEY = "asteroids_scores"
 
     def __init__(self):
         self.width = 240
@@ -118,6 +121,45 @@ class Hardware_Wrapper:
 
     def reset(self):
         reset()
+
+    def load_data(self, filename, id_str):
+        """Load scores from JSON file."""
+        state = settings.get(Hardware_Wrapper.SETTINGS_KEY)
+
+        # Convert state data format into scores dictionary
+        scorer_names = []
+        high_scores = []
+
+        if state is not None:
+            for key, value in sorted(state.items()):
+                scorer_names.append(key[1:])
+                high_scores.append(value)
+
+        data = {}
+        data[id_str] = [
+            {"score": score, "name": name}
+            for score, name in zip(high_scores, scorer_names)
+        ]
+
+        if isinstance(data, dict):
+            return data
+
+    def save_data(self, data, filename, id_str):
+        """Save data to a JSON file."""
+        score_data = data.get(id_str)
+        scorer_names = []
+        high_scores = []
+        idx = 1
+        for entry in score_data:
+            score = entry.get("score")
+            name_txt = entry.get("name")
+            scorer_names.append(f"{idx}{name_txt}")
+            high_scores.append(score)
+            idx += 1
+        state = {name: val for name, val in zip(scorer_names, high_scores)}
+
+        settings.set(Hardware_Wrapper.SETTINGS_KEY, state)
+        settings.save()
 
     def drawFromCaches(self,ctx):
         for rect in self.rects:

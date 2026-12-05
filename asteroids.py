@@ -1,40 +1,33 @@
-# A hardware agnostic game implementation by Footleg, based on original game code by 
-# github user samneggs published in 2021 under a GPL-3.0 license at 
-# https://github.com/samneggs/pi-pico
+# A hardware agnostic game implementation by Footleg.
+# 
+# Based on code published under a GPL-3.0 license at https://github.com/samneggs/pi-pico in 2021.
 #
-# This code is a copy from my main 'run on anything' python games repository at
-# https://github.com/Footleg/python-games
-#
-# Compared to the original code, this port refactors the game into a reusable class
-# where a hardware wrapper class is passed in, so it can be used with any device. 
-# The game class knows nothing about the hardware it is running on. The original code
-# controlled the game loops so animation sequences could run in their own loops. In this
-# version the game clock is controlled by the application outside the game class, so all
-# animations need to render just one frame before returning control to the host program.
-# This requires state to be stored in the class between frames. The game has also been
-# rewritten to scale to different sizes of display, inlcuding circular displays. 
-#
-# I have added rock collision physics and a deflector shield to the ship so the ship can
-# bounce off rocks when the shield is active. The ship rotation now has momentum so it 
-# behaves like a ship steered with thrusters would in space. I also made it possible to 
-# shoot yourself.
-#
-# To run this code, a wrapper application is needed which instantiates the hardware wrapper
-# and passes it into the constructor of the game class in this module.
+# I refactored the original code into a reusable class where a hardware wrapper class is passed in
+# allowing it to be used with any device. The game class knows nothing about the hardware it is 
+# running on. The original code controlled the game loops so animation sequences could run 
+# in their own loops. In this version the game clock is controlled by the application outside the 
+# game class, so all animations need to render just one frame before returning control to the host 
+# program. This requires state to be stored in the class between frames.
+# 
+# With the ability to potentially run on any hardware I have rewritten the game to scale to 
+# different sizes of display. This required much display-area based gameplay tuning so it remained
+# fun at different scales. Now you can shoot rocks in a vast area of space on a large display. It
+# may look calm initially with a few distance rocks and lots of space to fly around in, but it
+# quickly gets chaotic as rocks split in two over and over. A physics engine has been added
+# so now the rocks bounce off each other, and your shield. Suddenly you can find yourself being
+# bounced around in space like a billiard ball.
 #
 # This version copyright (C) 2026 Paul Fretwell - aka 'Footleg'
 # 
 # Released under the [GPL-3.0 License](https://opensource.org/license/gpl-3.0).
 
-from math import sin,cos,radians,sqrt
+from math import sin,cos,radians,sqrt,floor
 from random import randint
 import array
 
-class Obj_Types():
-    SHIP = 1
-    ASTEROID = 2
-    LETTER = 3
-    NUMBER = 4
+from apps.Footleg_tildagon_asteroids.score_manager import Scores # type: ignore[import-not-found]
+from apps.Footleg_tildagon_asteroids.vector_objs import Vector_Object, Obj_Types # type: ignore[import-not-found]
+from apps.Footleg_tildagon_asteroids.glyphs import CHAR_PRESETS, Glyph # type: ignore[import-not-found]
 
 class Point():
     def __init__(self):
@@ -47,52 +40,6 @@ class Point():
         self.deg = 0
         self.active = 0
         
-class Obj_point():
-    def __init__(self):
-        self.x = 0
-        self.y = 0
-
-class Vector_Object():
-    """ Used for all vector objects (ship, asteroids, letters for game messages) """
-    def __init__(self, object_type, ptdeg, ptrad, pts, tumble, x, y, size, display):
-        self.x = x # 230000 
-        self.y = y # 125000 
-        self.ax = 0 #randint(-40,40)*10 #10 # accel x
-        self.ay = 0 #randint(-40,40)*10 # accel y 
-        self.deg = 0                 # degrees obj is pointing
-        self.size = size             # size of obj
-        self.scale = 1.0             # scale of obj
-        self.coll = self.size        # collision h and w (converted to mean radius using calc_coll later)
-        self.exp = 0                 # explode progression
-        self.damage = True           # ship can take damage
-        self.pt = []                 # active points
-        self.ptrad = ptrad           # radius - points
-        self.ptdeg = ptdeg           # degrees - points
-        self.pts = pts               # number of points
-        self.tumble = tumble         # degress added for tumbling
-        self.active = True           # show on screen, move...
-        self.back_colour = display.black
-        self.colour = display.white 
-        self.active_exhaust = 0
-        self.type = object_type
-        self.spin_thrust = 0.0
-
-    def calc_coll(self, scale=1.0):
-        """ Sets collision radius to mean of object points radius """
-        mean_rad = 0
-        for i in range(len(self.ptrad)-1):
-            mean_rad += self.ptrad[i];
-        mean_rad = int(self.size * self.scale * scale * mean_rad) // (len(self.ptrad)-1)
-        self.coll = mean_rad
-
-class Score():
-    def __init__(self):
-        self.value = 0
-        self.digits = ['0','1','2','3','4','5','6','7','8','9']
-        self.places = 0
-        self.lives = 0 # Let the game set this
-        self.show = False
- 
 class GAME_MODE():
     TITLE = 1
     PLAY = 2
@@ -100,61 +47,8 @@ class GAME_MODE():
 
 # Static data for UI elements (shared across instances)
 rotn = [-3,-2,-1,1,2,3] # tumble, removed zero
-
-# Letter definitions for title
-let_deg = []
-let_rad = []
-
-# Score digit definitions
-score_deg = []
-score_rad = []
 scoring = [0,100,50,30,20,15,10,4,2,1] # points scored for each asteroid size
-
-# Objects are defined in terms of radial coordinates by an array of angles and an array of distances from the centre
-let_deg.append([54,270,126,90,54])                      # A
-let_rad.append([17,18,17,4,17])
-let_deg.append([306,270,234,54,90,126])                 # S
-let_rad.append([17,18,17,17,18,17])
-let_deg.append( [234, 306, 270, 90] )                   # T   
-let_rad.append( [17, 17, 12, 14] )
-let_deg.append( [306, 234, 0, 126, 54] )                # E
-let_rad.append( [17, 17, 0, 17, 17] )
-let_deg.append( [0, 306, 270, 234, 126, 191, 0, 60] )   # R
-let_rad.append( [0, 17, 16, 17, 17, 10, 0, 16] )       
-let_deg.append( [306, 270, 234, 126, 90, 54, 306] )     # O
-let_rad.append( [17, 16, 17, 17, 16, 17, 17] )         
-let_deg.append( [306, 270, 234, 270, 90, 54, 90, 126] ) # I
-let_rad.append( [17, 16, 17, 14, 14, 17, 16, 17] )
-let_deg.append( [234, 270, 0, 90, 126, 234] )           # D
-let_rad.append( [17, 14, 10, 14, 17, 17] )
-let_deg.append([306,270,234,54,90,126])                 # S
-let_rad.append([17,18,17,17,18,17])
-let_deg.append( [126, 234, 0, 306, 54] )                # M
-let_rad.append( [17, 17, 0, 17, 17] )
-let_deg.append( [234, 90, 306] )                        # V
-let_rad.append( [17, 18, 17] )
-
-score_deg.append( [306, 270, 234, 126, 90, 54, 306] )    # 0
-score_rad.append( [17, 18, 17, 17, 18, 17, 17] )
-score_deg.append( [90, 270, 234] )                       # 1
-score_rad.append( [18, 18, 17] )                        
-score_deg.append( [234, 270, 306, 126, 90, 54] )         # 2
-score_rad.append( [17, 18, 17, 17, 18, 17] )            
-score_deg.append( [234, 270, 306, 0, 54, 90, 126] )      # 3
-score_rad.append( [17, 18, 17, 0, 17, 18, 17] )         
-score_deg.append( [90, 270, 180, 0] )                    # 4
-score_rad.append( [18, 18, 18, 0] )
-score_deg.append( [306, 270, 234, 180, 0, 54, 90, 126] ) # 5
-score_rad.append( [17, 18, 17, 10, 10, 17, 18, 17] )
-score_deg.append( [306, 270, 234, 126, 90, 54, 0, 180] ) # 6
-score_rad.append( [17, 18, 17, 17, 18, 17, 0, 10] ) 
-score_deg.append( [234, 270, 306, 90] )                  # 7
-score_rad.append( [17, 18, 17, 18] )
-score_deg.append( [270, 306, 126, 90, 54, 234, 270] )    # 8
-score_rad.append( [18, 17, 17, 18, 17, 17, 18] )
-score_deg.append( [306, 0, 234, 270, 306, 90] )          # 9
-score_rad.append( [17, 0, 17, 18, 17, 18] )
-
+VECTORSCALE = 40000 # Object radii are divided by this when plotting on screen
 
 class AsteroidsGame:
     """ Main game class that encapsulates all asteroids game logic.
@@ -178,7 +72,15 @@ class AsteroidsGame:
         self.MAX_Y = self.MAXSCREEN_Y * self.SCALE # Calc. once as used a lot
         self.SCREEN_RADIUS = self.MAX_X // 2
         self.SCREEN_RADIUS_SQRD = self.SCREEN_RADIUS**2
-        self.scoreY = self.display.fontHeight // 3
+        if self.display.circular:
+            self.scoreY = self.SCALE * 18
+        else:
+            self.scoreY = self.SCALE * 14
+        if self.MAXSCREEN_X > 400:
+            self.bigScoreSize = self.SCALE
+        else:
+            self.bigScoreSize = self.SCALE  // 2
+        self.ySpacing = 25 * self.bigScoreSize // self.SCALE
 
         # Capture key constants used by the game
         self.KEY_LEFT = hardware.KEY_LEFT 
@@ -190,6 +92,17 @@ class AsteroidsGame:
         self.KEY_RUN = hardware.KEY_RUN
         self.KEY_SHIELD = hardware.KEY_SHIELD
 
+        # Game parameters calculated once to save repeated computation
+        self.high_scores_id = f"aste{'c' if hardware.circular else 'r'}{hardware.width * hardware.height//38400:02d}"
+        if self.display.circular:
+            self.msg_y_pos = self.MAXSCREEN_Y * 5 // 8
+        else:
+            self.msg_y_pos = self.MAXSCREEN_Y * 6 // 8
+        if self.MAXSCREEN_X < 799:
+            self.wrap_msgs = True
+        else:
+            self.wrap_msgs = False
+            
         # Game performance flags
         self._title_frm_count = 0
         self._fps_tracked = 0
@@ -197,7 +110,7 @@ class AsteroidsGame:
         self.fps = 25                # Controls game animations so initialise to target fps
         
         # Game parameters affecting difficulty. Some depend on screen area
-        self.asteroid_max_size = min(7, int(((hardware.width * hardware.height)**0.25 / 5)))
+        self.asteroid_max_size = min(7, int(((hardware.width * hardware.height)**0.25 / 4.2)))
         self.initial_asteroids = max(1,int(((hardware.width * hardware.height)**0.5 / 300)))
         self.max_asteroids = int((max(2, int(sqrt(hardware.width * hardware.height) // (50 * 2**(self.asteroid_max_size-2))))) * (2**self.asteroid_max_size) * 8)
         self.max_missiles = hardware.width // 40
@@ -212,13 +125,15 @@ class AsteroidsGame:
 
         # Game state
         self.game_mode = GAME_MODE.TITLE
-        self.title_frame = 0
-        self.big_score_frame = 0
-        self.score = Score()
+        self.title_sequence_stage = 0
+        self.highscore_just_confirmed = False
+        self.score = 0
         self.addingRocks = True
 
         # Single objects
-        self.ship = self._init_obj(Obj_Types.SHIP, [0, 140, 220, 0], [3, 3, 3, 3], 8, 0, self.MAX_X // 2, self.MAX_Y // 2, 3 * self.SCALE)
+        self.scoreTracker = Scores(hardware, self._update_object, self.bigScoreSize, self.high_scores_id, "asteroids_scores")
+        shipGlyph = Glyph([0, 140, 180, 220, 0], [15, 15, 10, 15, 15],"^")
+        self.ship = Vector_Object(Obj_Types.SHIP, shipGlyph, 0, self.MAX_X // 2, self.MAX_Y // 2, 3 * self.SCALE, self.display.white, self.display.black)
         self.ship.coll = self.ship.size * 4 # Sets size of shield collision boundary
         self.ship.colour = self.display.green
         self.shield_was_on = False
@@ -233,7 +148,7 @@ class AsteroidsGame:
         self.asteroids = []            # asteroids list
         self.titleLetts = []           # title letters
         self.over_list = []            # game over text
-        self.score_list = []           # score digit objects
+        self.score_list = []           # in game score digit objects
         
         # Lookup tables
         self.isin = array.array('i', range(0, 361))
@@ -299,166 +214,188 @@ class AsteroidsGame:
     
     def _init_title_letts(self):
         """Initialize title letter objects."""
+        title_text = ['A','S','T','E','R','O','I','D','S']
         for i in range(0, 9):
-            self.titleLetts.append(self._init_obj(Obj_Types.LETTER, let_deg[i], let_rad[i], len(let_deg[i] * 2), 0, 0, 0, self.SCALE))
-            self.titleLetts[i].ax = 0
-            self.titleLetts[i].ay = 0
-            self.titleLetts[i].size = 0
-            self.titleLetts[i].back_colour = self.display.red
+            self.titleLetts.append(Vector_Object(Obj_Types.LETTER, CHAR_PRESETS[title_text[i]], 0, 0, 0, 0, self.display.white, self.display.black))
     
     def _init_game_over(self):
         """Initialize game over text objects."""
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, score_deg[6], score_rad[6], len(score_deg[6] * 2), 0, 0, 0, 0))  # G
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[0], let_rad[0], len(let_deg[0] * 2), 0, 0, 0, 0))        # A
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[9], let_rad[9], len(let_deg[9] * 2), 0, 0, 0, 0))        # M
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[3], let_rad[3], len(let_deg[3] * 2), 0, 0, 0, 0))        # E
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[5], let_rad[5], len(let_deg[5] * 2), 0, 0, 0, 0))        # O
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[10], let_rad[10], len(let_deg[10] * 2), 0, 0, 0, 0))     # V
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[3], let_rad[3], len(let_deg[3] * 2), 0, 0, 0, 0))        # E
-        self.over_list.append(self._init_obj(Obj_Types.LETTER, let_deg[4], let_rad[4], len(let_deg[4] * 2), 0, 0, 0, 0))        # R
+        title_text = ['G','A','M','E','O','V','E','R']
+        for i in range(0, 8):
+            self.over_list.append(Vector_Object(Obj_Types.LETTER, CHAR_PRESETS[title_text[i]], 0, 0, 0, 0, self.display.white, self.display.black))
     
     def _show_title(self, objs):
         """ Animated title screen update frame. """
-        if self.title_frame == 0:
-            if self.game_mode == GAME_MODE.GAME_OVER:
-                self.display.fill(self.display.black)
+        if self.title_sequence_stage == 0:
+            # Initialise new title sequence
+            self.display.fill(self.display.black)
             self.title_pos_x = self.MAX_X // 2
             self.title_pos_y = self.MAX_Y // 8
-            self.y_inc = self.MAX_Y // 6000         # 70
-            self.size_inc = self.MAX_X // 32000     # 10
-            self.max_title_size = self.MAX_X // 400 # 800
+            self.y_inc = self.MAX_Y // 6000
+            self.size_inc = self.MAX_Y // 22000
+            self.max_title_size = self.MAX_X // 400
             self.lett_exp_idx = 0
             self.lett_exp_next = 0
-        elif self.title_frame < 20: # 20 frames after letters stop enlarging
+        elif self.title_sequence_stage < 20: # 20 frames after letters stop enlarging
+            # First stage is zooming in of the title letters, trailing red (fades from black to red)
+            # title sequence stage remains == 1 until letters reach their full size,
+            # then it starts incrementing so the letters stay in the same place for 20 cycles
             self._animate_star_zoom(self.title_pos_y + self.max_title_size * 60)
             
             # Move letters to the left of screen centre each per frame. 
             # Amount is proportional to number of letters so the title stays in the centre.
-            self.title_pos_x -= self.MAX_X * len(objs) // 2540 
+            title_pos_x = (self.MAX_X // 2) - objs[0].size * (len(objs) - 1) * 16
             offset_x = 0
             still_growing = False
-            for i in objs:
+            for obj in objs:
                 # Enlarge letters until they reach max size
-                if i.size < self.max_title_size:
+                if obj.size < self.max_title_size:
                     self.title_pos_y += self.y_inc
-                    i.size += self.size_inc
-                    i.x = self.title_pos_x + (offset_x * i.size * 32)
-                    i.y = self.title_pos_y + i.size * 60
-                    i.back_colour = self.red_shades[26 * i.size // self.max_title_size]
+                    obj.size += self.size_inc
+                    obj.x = title_pos_x + (offset_x * obj.size * 32)
+                    obj.y = self.title_pos_y + obj.size * 60
+                    obj.back_colour = self.red_shades[26 * obj.size // self.max_title_size]
                     still_growing = True
                 else:
                     # Stop enlarging letters
-                    i.tumble = 0
+                    obj.tumble = 0
                     
-                self._update_object(i, False)
+                self._update_object(obj, False)
                 offset_x += 1
             
             if still_growing:
-                # Take off frame count as letters are still growing
-                self.title_frame -= 1
+                # Take off one as letters are still growing
+                self.title_sequence_stage -= 1
                 if self.title_fps == 0:
                     # Capture fps to calc average during title sequence
                     self._fps_tracked += self.fps
                     self._title_frm_count += 1
         elif self.lett_exp_idx < len(objs):
-            # Letters still to explode
-            i = objs[self.lett_exp_idx]
+            # We get here when title letters have been displayed at full size for 20 cycles
+            # Now we make each of them explode in turn. We come into this code block if
+            # there are letters still to explode.
+            obj = objs[self.lett_exp_idx]
 
             # Need to prep letters for explode first.
             if self.lett_exp_idx == self.lett_exp_next:
                 # Prep this letter for explode
-                i.exp = 0
-                self._init_explode(i, 50, 1)
+                obj.exp = 0
+                self._init_explode(obj, 50, 1)
                 self.lett_exp_next += 1
                 # Wipe letter out
-                i.size = 0
-                self._update_object(i, False)
+                obj.size = 0
+                self._update_object(obj, False)
             else:
-                # Iterate explosion one frame
-                if i.exp < 10:
+                # Iterate explosion one frame until the number of explosion cycles has elapsed for this letter
+                if obj.exp < 10:
                     self._explode()
-                    i.exp += 1
+                    obj.exp += 1
                 else:
                     self._explode_cleanup()
                     if self.lett_exp_idx == len(objs) - 1:
                         if self.game_mode == GAME_MODE.TITLE:
-                            # Last letter to explode, so wipe big score and display start message
-                            self.display.fill_rect(self.MAXSCREEN_X * 2 // 10, self.MAXSCREEN_Y * 9 // 16, 
-                                                   self.MAXSCREEN_X * 6 // 10, self.MAXSCREEN_Y * 5 // 16, self.display.black)
-                            self.display.text("Press Start", self.MAXSCREEN_X // 2 - 50, self.MAXSCREEN_Y * 5 // 8, self.display.white)
-                        else:
-                            # Game Over sequence ends, show score
-                            self._show_big_score()
-                            self.big_score_frame += 1
+                            # Last letter to explode, so display start message
+                            # self.display.text("Press Start", self.MAXSCREEN_X // 2 - 50, self.MAXSCREEN_Y * 5 // 8, self.display.white)
+                            self.scoreTracker.show_text(self.msg_y_pos, "Press Start", self.display.green)
                             
                     # Set next letter to explode index after all the checks above.
                     self.lett_exp_idx = self.lett_exp_next
-        elif self.big_score_frame > 0:
-            # Show big score for 50 frames after Game Over before returning to title screen
-            self.big_score_frame += 1
+
+            # Take off one as letters are still exploding
+            self.title_sequence_stage -= 1
+
+        elif self.game_mode == GAME_MODE.GAME_OVER and self.title_sequence_stage > 20:
+            # Show big score for 200 cycles after Game Over before returning to title screen
             self._animate_star_zoom(self.title_pos_y + self.max_title_size * 60)
-            if self.big_score_frame > 50:
-                self.title_frame = -1 # So it gets incremented to zero by next frame update
-                self.big_score_frame = 0 # So title sequence does not re-enter this block
+            if self.title_sequence_stage > 220:
+                self.title_sequence_stage = -1 # So it gets incremented to zero by next frame update
                 self.game_mode = GAME_MODE.TITLE
-        else:
+        elif self.game_mode == GAME_MODE.TITLE:
             # Idling on title screen, show star zoom animation
             self._animate_star_zoom(self.title_pos_y + self.max_title_size * 60)
-
-        self.title_frame += 1
-        if self.display.is_key_held(self.KEY_START):
-            # Set mode to PLAY and reset game
-            self.game_mode = GAME_MODE.PLAY
-            self._reset_game()
-
-    def _init_big_score(self):
-        """Initialize big score display objects."""
-        for i in range(0, 10):
-            self.score_list.append(self._init_obj(Obj_Types.NUMBER, score_deg[i], score_rad[i], len(score_deg[i] * 2), 0, 0, 8 * self.SCALE, self.SCALE))
-            self.score_list[i].y = self.MAX_Y * 7 // 10
-            self.score_list[i].ax = 0
-            self.score_list[i].ay = 0
-            self.score_list[i].back_colour = self.display.white
-            self.score_list[i].colour = self.display.white
-    
-    def _show_small_score(self, colour):
-        """Show small fast score using text."""
-        score_places = 0
-        value = self.score.value
-        while value > 0:
-            value //= 10  # Floor division removes the last digit
-            score_places += 1
-        if self.display.circular:
-            if score_places % 2 == 0:
-                xpos = ((self.MAXSCREEN_X + 1) // 2) + (score_places * self.display.fontWidth // 2) - (self.display.fontWidth)
-            else:
-                xpos = ((self.MAXSCREEN_X + 1) // 2) + (score_places * self.display.fontWidth // 2) - (self.display.fontWidth)
+            if self.title_sequence_stage > 400:
+                # Title has been showing high scores long enough, restart it
+                self.title_sequence_stage = -1 # So it gets incremented to zero by next frame update
+            elif self.title_sequence_stage > 125:
+                # Title has been idling for around 100 frames, wipe Press Start message and show the high scores
+                if self.display.circular:
+                    self.display.fill_rect(self.MAXSCREEN_X * 1 // 10, self.MAXSCREEN_Y * 9 // 16, 
+                                            self.MAXSCREEN_X * 8 // 10, self.MAXSCREEN_Y * 4 // 16, self.display.black)
+                else:
+                    self.display.fill_rect(self.MAXSCREEN_X * 1 // 10, self.MAXSCREEN_Y * 11 // 16, 
+                                            self.MAXSCREEN_X * 8 // 10, self.MAXSCREEN_Y * 4 // 16, self.display.black)
+                self.scoreTracker.show_highscores()
         else:
-            xpos = self.display.fontWidth * 4
-        # Blank area behind text, then draw each digit
-        num = self.score.value
-        while num > 0:
-            self.display.fill_rect(xpos - 1, self.scoreY - 1, self.display.fontWidth, int(self.display.fontHeight) + 1, self.backcolour)
-            self.display.text(self.score.digits[num % 10], xpos, self.scoreY, colour)
-            num //= 10
-            xpos -= self.display.fontWidth
-    
-    def _show_big_score(self):
-        """Show large custom score."""
-        self.score.show = True
-        self.display.fill_rect(self.MAXSCREEN_X * 2 // 10, self.MAXSCREEN_Y * 9 // 16, 
-                               self.MAXSCREEN_X * 6 // 10, self.MAXSCREEN_Y * 5 // 16, self.backcolour)
-        num = self.score.value
-        places = 0
-        while num > 0:
-            digit = num % 10
-            self.score_list[digit].x = self.MAX_X * 19 // 32 - places
-            self._update_object(self.score_list[digit], False)
-            num //= 10
-            places += 30 * self.SCALE
+            # We get here when game mode is GAME_OVER.
+            # We keep looping to here until high score name editing is done (or if not a high score just once to show the score)
+            if self.scoreTracker.highScoreEntry(self.score, self.msg_y_pos):
+                # Score editing is finished
+                if self.highscore_just_confirmed:
+                    # Jump straight to showing the high scores part of the title sequence
+                    self.game_mode = GAME_MODE.TITLE
+                    self.title_sequence_stage = 125
+                else:
+                    # Just show score as was not a high score
+                    self._show_score(2)
+                #self.highscore_just_confirmed = True
+            else:
+                # Still in high score edit, so set flag to avoid showing normal score
+                # This flag also prevents KEY_START launching a new game until it is reset 
+                # after score editing is finished
+                self.highscore_just_confirmed = True
+                # Take off one as we are in edit loop until use commits their name
+                self.title_sequence_stage -= 1
 
-        self.score.show = False
+        self.title_sequence_stage += 1
+        if self.display.is_key_held(self.KEY_START):
+            if not self.highscore_just_confirmed:
+                # Set mode to PLAY and reset game
+                self.game_mode = GAME_MODE.PLAY
+                self._reset_game()
+        else:
+            self.highscore_just_confirmed = False # Reset flag to allow new games to start again
+
+    def _init_score_glyphs(self):
+        """Initialize score display objects."""
+        for i in range(0, 10):
+            self.score_list.append(Vector_Object(Obj_Types.NUMBER, CHAR_PRESETS[str(i)], 0, 0, self.scoreY, self.SCALE // 2, self.display.green, self.display.black))
     
+    def _show_score(self,mode):
+        """ Show score during games, at end of game and high score table """
+        # Determine the number of digits
+        num = self.score
+        chars = len(str(self.score))
+
+        if mode == 1:
+            # Small score during game
+            charSpacing = 16 * self.SCALE
+            if self.display.circular:
+                xPos = (self.MAX_X + 1 + chars * charSpacing - charSpacing) // 2
+            else:
+                xPos = charSpacing * 8
+        else:
+            # Large score at end of game when not a high score
+            charSpacing = 30 * self.bigScoreSize
+            xPos = (self.MAX_X + 1 + chars * charSpacing - charSpacing) // 2
+
+        scoreCharW = charSpacing//self.SCALE
+        scoreCharH = int(1.5 * charSpacing/self.SCALE)
+        scoreRectY = self.scoreY//self.SCALE - scoreCharH//2
+
+        for i in range(chars):
+            digit = num % 10
+            if mode == 1:
+                self.score_list[digit].x = xPos
+                self.display.fill_rect(xPos//self.SCALE - (scoreCharW//2), scoreRectY, scoreCharW, scoreCharH, 
+                                        self.display.red if self.debug else self.backcolour)
+                self._update_object(self.score_list[digit], False, eraseLast=False)
+            else:
+                self.scoreTracker.all_glyphs_dict[chr(digit+48)].x = xPos
+                self.scoreTracker.all_glyphs_dict[chr(digit+48)].y = self.MAX_Y * 7 // 10
+                self._update_object(self.scoreTracker.all_glyphs_dict[chr(digit+48)], False, eraseLast=False)
+            num //= 10
+            xPos -= charSpacing
+   
     def _draw_lives_remaining(self):
         # Uses the letter A from the GAMEOVER letters list as a life indicator
         spacing = 25 * self.over_list[1].size
@@ -469,7 +406,7 @@ class AsteroidsGame:
         # Draw lives in a loop, 'clearing' to blue to wipe themselves out on each move
         # which stamps a copy of the marker onto the screen
         self.over_list[1].back_colour = self.backcolour # So old position is erased
-        for i in range(0, self.score.lives):
+        for i in range(0, self.ship.lives):
             self.over_list[1].x -= spacing
             self._update_object(self.over_list[1], False)
             # Set back colour to match front so that it acts as a stamp as marker is drawn next
@@ -480,19 +417,18 @@ class AsteroidsGame:
         self.over_list[1].colour = self.display.white # Reset A to white as it was used as lives marker
         for i in self.over_list:
             i.size = 0
-        self.title_frame = 0
-        self.big_score_frame = 0
+        self.title_sequence_stage = 0
+        self.highscore_just_confirmed = False
         self.game_mode = GAME_MODE.GAME_OVER
 
     def _reset_game(self):
         """Reset the game state"""
-        self.score.value = 0
-        self.score.lives = self.initial_lives
+        self.score = 0
+        self.ship.lives = self.initial_lives
         self.peak_rock_payload = 0
         self.num_asteroids = self.initial_asteroids    # number of asteroids to start level
         self._reset_asteroids() # This sets asteroid_count
         self._init_stars() # Stop stars motion if points have been used for explosions
-        self.score.show = False
         # On first game start, calculate performance on this hardware
         if self.title_fps == 0:
             # Calc mean title fps
@@ -520,13 +456,6 @@ class AsteroidsGame:
         # Clear screen ready for new game
         self.display.fill(self.display.black)
     
-    def _init_obj(self, object_type, ptdeg, ptrad, pts, tumble, x, y, size):
-        """Create a game object."""
-        obj = Vector_Object(object_type, ptdeg, ptrad, pts, tumble, x, y, size, self.display)
-        for i in range(0, obj.pts):
-            obj.pt.append(Obj_point())
-        return obj
-    
     def _init_asteroids(self):
         """Create asteroids list one time."""
         for j in range(0, self.max_asteroids):
@@ -539,9 +468,9 @@ class AsteroidsGame:
                 degs[len(degs)-1] = 0
             else:
                 degs.append(0)
-            self.asteroids.append(self._init_obj(Obj_Types.ASTEROID, degs,
-                                                [14] + [randint(12, 17) for _ in range(len(degs) - 2)] + [14],
-                                                len(degs)*2, rotn[randint(0, 5)], 0, 0, 3 * self.SCALE + 1))
+            rads = [56] + [randint(12, 17) * 4 for _ in range(len(degs) - 2)] + [56]
+            astrnd = Glyph(degs,rads,"*")
+            self.asteroids.append(Vector_Object(Obj_Types.ASTEROID, astrnd, rotn[randint(0, 5)], 0, 0, 3 * self.SCALE + 1, self.display.white, self.display.black))
             self.asteroids[j].scale = 0.5
             self._perimeter(self.asteroids[j])
             self.asteroids[j].ax = 0
@@ -585,8 +514,11 @@ class AsteroidsGame:
         self.ship.ay = 0
         self.ship.size = 3 * self.SCALE
         self._shields_up()
-        self.display.fill_rect(self.MAXSCREEN_X // 2 - 120, self.MAXSCREEN_Y // 2 - 2, 244, 30, self.display.black) # Clear message text
-        
+        self.ship.self_destruct = False
+        if self.wrap_msgs:
+            self.display.fill_rect(self.MAXSCREEN_X // 8, self.MAXSCREEN_Y * 3 // 8, self.MAXSCREEN_X * 6 // 8, self.MAXSCREEN_Y * 2 // 8, self.display.black) # Clear message text
+        else:
+             self.display.fill_rect(0, self.MAXSCREEN_Y * 7 // 16, self.MAXSCREEN_X, self.MAXSCREEN_Y * 2 // 16, self.display.black) # Clear message text
     
     def _init_missiles(self):
         """Create missiles pool."""
@@ -696,22 +628,21 @@ class AsteroidsGame:
                     self._draw_line(obj.pt[i].x - self.MAX_X, obj.pt[i].y - self.MAX_Y, obj.pt[i + 1].x - self.MAX_X, obj.pt[i + 1].y - self.MAX_Y, colour)
 
    
-    def _update_object(self, obj, explode, hitbox=False):
+    def _update_object(self, obj, explode, hitbox=False, eraseLast=True):
         """Blank out game object, move it and redraw it."""
-        if obj.type == Obj_Types.SHIP and (self.ship.damage == False or self.shield_was_on):
+        if obj.type == Obj_Types.SHIP and (self.ship.shields_on or self.shield_was_on):
             # Hitbox doubles as shield for ship
             hitbox = True
-        self._draw_object_lines(obj, hitbox, obj.back_colour)
+        if eraseLast:
+            # Draw over last drawn position in background colour to erase object before move
+            self._draw_object_lines(obj, hitbox, obj.back_colour)
         # Clear shield was on flag if shield was off on this cycle
-        if obj.type == Obj_Types.SHIP and self.ship.damage and self.shield_was_on:
+        if obj.type == Obj_Types.SHIP and self.ship.shields_on == False and self.shield_was_on:
             self.shield_was_on = False
             hitbox = False # Prevent hitbox being drawn again
-        if (obj.exp > -1 and obj.tumble == 0) or (obj.size > 0 and obj.tumble != 0) or self.score.show:
+        if (obj.exp > -1 and obj.tumble == 0) or (obj.size > 0 and obj.tumble != 0):
             self._move_object(obj, explode)
             c = obj.colour
-            ## Show ship in red if damage protection on
-            # if self.ship.damage == False and obj.type == Obj_Types.SHIP:
-            #     c = self.display.red
             if obj.exp > 30:
                 c = self.white_shades[60 - obj.exp]
             self._draw_object_lines(obj, hitbox, c)
@@ -735,7 +666,7 @@ class AsteroidsGame:
                     self.ship.spin_thrust = 0.0
                     if self.debug:
                         print("Stopped Spin")
-            self.ship.tumble += self.ship.spin_thrust
+            self.ship.tumble += floor(self.ship.spin_thrust)
             if self.debug:
                 print(f"Applied spin: {self.ship.spin_thrust}")
             self.ship.spin_thrust = 0.0
@@ -808,10 +739,10 @@ class AsteroidsGame:
                 deg2 -= 360
             if explode:
                 obj.size += 10
-            obj.pt[i].x = int(obj.ptrad[i // 2] * obj.size * obj.scale * self.icos[deg1] // 10000 + obj.x)
-            obj.pt[i].y = int(obj.ptrad[i // 2] * obj.size * obj.scale * self.isin[deg1] // 10000 + obj.y)
-            obj.pt[i + 1].x = int(obj.ptrad[1 + i // 2] * obj.size * obj.scale * self.icos[deg2] // 10000 + obj.x)
-            obj.pt[i + 1].y = int(obj.ptrad[1 + i // 2] * obj.size * obj.scale * self.isin[deg2] // 10000 + obj.y)
+            obj.pt[i].x = int(obj.ptrad[i // 2] * obj.size * obj.scale * self.icos[deg1] // VECTORSCALE + obj.x)
+            obj.pt[i].y = int(obj.ptrad[i // 2] * obj.size * obj.scale * self.isin[deg1] // VECTORSCALE + obj.y)
+            obj.pt[i + 1].x = int(obj.ptrad[1 + i // 2] * obj.size * obj.scale * self.icos[deg2] // VECTORSCALE + obj.x)
+            obj.pt[i + 1].y = int(obj.ptrad[1 + i // 2] * obj.size * obj.scale * self.isin[deg2] // VECTORSCALE + obj.y)
     
     def _thrust(self):
         """Apply thrust to ship."""
@@ -838,8 +769,8 @@ class AsteroidsGame:
                     self.exhausty[i + 1].active = True
                     self.exhausty[i].x = self.ship.pt[2].x
                     self.exhausty[i].y = self.ship.pt[2].y
-                    self.exhausty[i + 1].x = self.ship.pt[3].x
-                    self.exhausty[i + 1].y = self.ship.pt[3].y
+                    self.exhausty[i + 1].x = self.ship.pt[6].x
+                    self.exhausty[i + 1].y = self.ship.pt[6].y
                     if self.ship.deg > 179:
                         deg = int(self.ship.deg) - 180
                     else:
@@ -895,11 +826,11 @@ class AsteroidsGame:
                 #     self.ship.deg = 359
             if self.display.is_key_held(self.KEY_RUN):
                 self._thrust()
-            if (self.display.is_key_held(self.KEY_SHIELD) and self.ship.damage
+            if (self.display.is_key_held(self.KEY_SHIELD) and self.ship.shields_on == False
                 and self.display.ticks_diff(self.display.ticks_us(), self.shield_off_tick) > 500000
             ):
                 self._shields_up()
-            if (self.display.is_key_held(self.KEY_FIRE) and self.ship.damage) or self.demo:
+            if (self.display.is_key_held(self.KEY_FIRE) and self.ship.shields_on == False) or self.demo:
                 if self.rfire > (25 * fps) // 100:
                     self.rfire = 0
                     self._fire()
@@ -1027,7 +958,7 @@ class AsteroidsGame:
                         if impact:
                             # Asteroid missile collision
                             self.display.pixel(int(self.bullets[i].x // self.SCALE), int(self.bullets[i].y // self.SCALE), self.display.black)
-                            self.score.value += scoring[self.asteroids[j].size // self.SCALE]
+                            self.score += scoring[self.asteroids[j].size // self.SCALE]
                             self.asteroids[j].size -= self.SCALE
                             if self.asteroids[j].size > 100:
                                 self._split_asteroid(self.asteroids, j)
@@ -1040,19 +971,24 @@ class AsteroidsGame:
                                 # Erase hitbox as asteroid is destroyed
                                 self._draw_circle(self.asteroids[j].x, self.asteroids[j].y, self.asteroids[j].coll, self.asteroids[j].back_colour)
                             self.bullets[i].active = False
-                if self.bullets[i].active and self.ship.damage and self.ship.exp == 0:
+                if self.bullets[i].active and self.ship.shields_on == False and self.ship.exp == 0:
                     # Test ship for collision with missile
                     impact = self._check_object_collision(self.bullets[i],self.ship)
                     if impact:
                         # Ship missile collision
                         self.display.pixel(int(self.bullets[i].x // self.SCALE), int(self.bullets[i].y // self.SCALE), self.display.black)
                         self.ship.exp = 1
-                        self.display.text("Player shot themselves!", self.MAXSCREEN_X // 2 - 118, self.MAXSCREEN_Y // 2, self.display.red)
+                        self.ship.self_destruct = True
                         self.bullets[i].active = False
             else:
                 self.bullets[i].active = False
     
     def _check_object_collision(self, objPoint, objPerimeter):
+        """ Tests for collision between a point and the perimeter of an object.
+            For bullets versus ship or bullets versus asteroids.
+            If the point object has a collision radious this is used in addition
+            so the perimeter of the ship touching an asteroid triggers a collision.
+        """
         impact = False
 
         # Cases 0 = no wrap, 1=wrap in x only, 2=wrap in y only, 3=wrap in both
@@ -1060,14 +996,22 @@ class AsteroidsGame:
         doCheck = True
         sepX = objPoint.x - objPerimeter.x
         sepY = objPoint.y - objPerimeter.y
+        collDistance = objPerimeter.coll
+        if getattr(objPoint, "type", 0) > 0:
+            if objPoint.type ==  Obj_Types.SHIP:
+                # Use 70% of ship shield diameter for ship to any other large object collision detection
+                collDistance += int(objPoint.coll * 0.7)
+            else:
+                collDistance += objPoint.coll
+
         while impact == False and case < 4:
             # Test if objects are close enough in either x or y for potential collision
             if (doCheck
-                and abs(sepX) < objPerimeter.coll
-                and abs(sepY) < objPerimeter.coll  
+                and abs(sepX) < collDistance
+                and abs(sepY) < collDistance  
             ):
                 # Check objects for collision by centre to centre separation distance
-                impact = sqrt(sepX**2 + sepY**2) < objPerimeter.coll
+                impact = sqrt(sepX**2 + sepY**2) < collDistance
 
             # Check wrapping cases if no impact
             doCheck = False
@@ -1130,7 +1074,7 @@ class AsteroidsGame:
                         else:
                             other = self.ship
                             # Only consider ship for bounce if shield is up
-                            if other.damage:
+                            if other.shields_on == False:
                                 continue
 
                         if other.active and other.exp == 0:
@@ -1225,7 +1169,7 @@ class AsteroidsGame:
 
                 self._update_object(self.asteroids[i], (self.asteroids[i].exp > 0), self.debug)
                 # Check for ship impact with asteroid (if both at active)
-                if (self.ship.damage and self.ship.exp == 0 and self.asteroids[i].exp == 0
+                if (self.ship.shields_on == False and self.ship.exp == 0 and self.asteroids[i].exp == 0
                     and self._check_object_collision(self.ship, self.asteroids[i]) 
                 ):
                     # Start ship explosion
@@ -1343,29 +1287,39 @@ class AsteroidsGame:
         """Check and update ship state."""
         if self.ship.exp >= 60:
             # Ship finished exploding
-            self.score.lives -= 1
+            self.ship.lives -= 1
             # Wipe lives indicators so they redraw showing only remaining lives count
             self.display.fill_rect((self.MAX_X - self.SCALE * 90)//self.SCALE, 0, 80, 38, self.display.black)
-            if self.score.lives == 0:
+            if self.ship.lives == 0:
                 self._game_over()
             else:
                 self._new_ship()
         elif self.ship.exp > 0:
+            # Ship is exploding
             self.ship.exp += 1
+            if self.ship.self_destruct:
+                # self.display.text("Player shot themselves!", self.MAXSCREEN_X // 2 - 118, self.MAXSCREEN_Y // 2, self.display.red)
+                if self.wrap_msgs:
+                    self.scoreTracker.show_text(self.MAXSCREEN_Y // 2 - self.ySpacing, "Player shot", self.display.red)
+                    self.scoreTracker.show_text(self.MAXSCREEN_Y // 2 + self.ySpacing, "themselves", self.display.red)
+                else:
+                    self.scoreTracker.show_text(self.MAXSCREEN_Y // 2, "Player shot themselves", self.display.red)
     
     def _shields_up(self):
-        self.ship.damage = False
+        self.ship.shields_on = True
         self.shield_was_on = True
         self.shield_on_tick = self.display.ticks_us()
     
     def initialize(self):
-        """Initialize the game. Call this after construction."""
+        """ Initialize the game. Call this after construction. 
+            Called from the primary app, not from within the game.
+        """
         self.display.fill(self.display.black)
         self._init_title_letts()
         self._init_isin()
         self._init_icos()
         self._init_explosion()
-        self._init_big_score()
+        self._init_score_glyphs()
         self._init_game_over()
         self._init_asteroids()
         self._init_missiles()
@@ -1389,7 +1343,7 @@ class AsteroidsGame:
                 keys += " S"
             if self.display.is_key_held(self.KEY_RUN):
                 keys += " T"
-            self.display.fill_rect(10, self.MAXSCREEN_Y - 27, self.display.fontWidth * 24, self.display.fontHeight + 2, self.backcolour)
+            self.display.fill_rect(10, self.MAXSCREEN_Y - 30, self.display.fontWidth * 36, self.display.fontHeight + 5, self.backcolour)
             self.display.text(f"keys:{keys} fps:({self.title_fps}){fps} payl:{self.total_rock_payload} peak:{self.peak_rock_payload}", 12, self.MAXSCREEN_Y - 25, self.display.blue)
 
         # Prevent zero value on frame before timing starts
@@ -1401,10 +1355,9 @@ class AsteroidsGame:
     def update(self):
         """Update and render the game. Call this every frame."""
         if self.game_mode == GAME_MODE.PLAY:
-            self._show_small_score(self.display.green) # Update score first as it blanks area behind digits
-            if not self.score.show:
-                self._move_asteroids() # This resets asteroid_count to number active as it changes during game   
-            self._ship_condition()   # Animates ship explosion and ends life and resets if fully exploded
+            self._show_score(1)    # Redraw score first as it blanks the area behind each digit
+            self._move_asteroids() # This resets asteroid_count to number active as it changes during game   
+            self._ship_condition() # Animates ship explosion, ends life and resets if fully exploded
             self._update_object(self.ship, self.ship.exp > 0)
             self._move_miss_new()
             self.active_exhaust = self._show_exhaust()
@@ -1435,8 +1388,8 @@ class AsteroidsGame:
                             size = self.SCALE * self.asteroid_max_size + 1
 
             # Check if shield should be turned off
-            if self.ship.damage == False and self.display.ticks_diff(self.display.ticks_us(), self.shield_on_tick) > 2000000:
-                self.ship.damage = True
+            if self.ship.shields_on and self.display.ticks_diff(self.display.ticks_us(), self.shield_on_tick) > 2000000:
+                self.ship.shields_on = False
                 self.shield_off_tick = self.display.ticks_us()
 
             self.fps = self._calc_fps()
